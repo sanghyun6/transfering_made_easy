@@ -9,9 +9,12 @@ import {
   Choices,
   PlanData,
   SUBJECT_ORDER,
+  cardNotes,
   choiceCards,
-  chosenOption,
+  courseLevel,
+  courseNotes,
   fixedCards,
+  memberNotes,
   optionCovered,
   requirementDone,
   schoolsForCourse,
@@ -40,6 +43,25 @@ function optionUnits(plan: PlanData, option: string[]) {
   return low === high ? `${low} units` : `${low}–${high} units`;
 }
 
+function RecommendedBadge() {
+  return (
+    <span className="whitespace-nowrap border border-dashed border-neutral-400 px-1.5 py-0.5 text-[11px] font-normal text-neutral-600">
+      Recommended
+    </span>
+  );
+}
+
+function Notes({ notes }: { notes: string[] }) {
+  if (!notes.length) return null;
+  return (
+    <ul className="mt-1 space-y-0.5 text-xs text-amber-800">
+      {notes.map((note) => (
+        <li key={note}>Note · {note}</li>
+      ))}
+    </ul>
+  );
+}
+
 export function PlanView({
   planId,
   plan,
@@ -57,7 +79,10 @@ export function PlanView({
   const [query, setQuery] = useState("");
 
   const taken = useMemo(() => takenCourses(plan, choices), [plan, choices]);
-  const choicesNeeded = choiceCards(plan);
+  const allChoices = choiceCards(plan);
+  const choicesNeeded = allChoices.filter((card) => card.level === "required");
+  const optionalChoices = allChoices.filter((card) => card.level !== "required");
+  // Only required choices hold the list back. Recommended ones can be skipped.
   const remaining = choicesNeeded.filter((card) => !requirementDone(card, choices, taken)).length;
   const complete = remaining === 0;
   const requirementCount =
@@ -86,13 +111,8 @@ export function PlanView({
     codes: listCodes.filter((code) => subjectGroup(code) === name),
   })).filter((group) => group.codes.length > 0);
 
-  let unitLow = 0;
-  let unitHigh = 0;
-  for (const code of listCodes) {
-    const [low, high] = unitBounds(plan.courses[code]?.units || "");
-    unitLow += low;
-    unitHigh += high;
-  }
+  const recommendedCodes = new Set(listCodes.filter((code) => courseLevel(plan, choices, code) === "recommended"));
+  const requiredCodes = listCodes.filter((code) => !recommendedCodes.has(code));
 
   return (
     <div className="min-h-screen bg-white text-black">
@@ -127,7 +147,9 @@ export function PlanView({
           {plan.targets.map((target) => (
             <li key={target.tag}>
               {target.tag}: {shortSchool(target.school)}, {target.major}
-              {plan.requested_year && target.year !== plan.requested_year ? ` · using ${target.year}` : ` · ${target.year}`}
+              {plan.requested_year && target.year !== plan.requested_year
+                ? ` · using ${target.year}`
+                : ` · ${target.year}`}
             </li>
           ))}
         </ul>
@@ -173,16 +195,26 @@ export function PlanView({
                   {[...fixedCards(plan), ...choiceCards(plan)].map((card) => (
                     <tr key={card.number} className="border-b border-neutral-100">
                       <td className="px-3 py-3">
-                        <div>{card.options[0]?.join(" and ") || card.members[0]?.label}</div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span>
+                            {card.kind === "choice"
+                              ? [...new Set(card.members.map((member) => member.label))].join(" · ")
+                              : card.options[0]?.join(" and ") || card.members[0]?.label}
+                          </span>
+                          {card.level !== "required" && <RecommendedBadge />}
+                        </div>
                         {card.kind === "choice" && (
                           <div className="text-xs text-neutral-500">choose 1 of {card.options.length}</div>
                         )}
+                        {card.kind !== "choice" && <Notes notes={cardNotes(plan, card)} />}
                       </td>
                       {plan.targets.map((target) => {
-                        const member = card.members.find((item) => item.tag === target.tag);
+                        const members = card.members.filter((item) => item.tag === target.tag);
+                        const recommended = members.length > 0 && members.every((item) => item.level !== "required");
                         return (
                           <td key={target.tag} className="px-3 py-3 text-center">
-                            {!member ? "–" : card.kind === "choice" ? "○" : "●"}
+                            {!members.length ? "–" : card.kind === "choice" ? "○" : "●"}
+                            {recommended && <div className="text-[11px] text-neutral-500">rec.</div>}
                           </td>
                         );
                       })}
@@ -191,7 +223,8 @@ export function PlanView({
                 </tbody>
               </table>
               <p className="border-t border-neutral-200 px-3 py-2 text-xs text-neutral-500">
-                ● Fixed course &nbsp;&nbsp; ○ You choose &nbsp;&nbsp; – Not required
+                ● Fixed course &nbsp;&nbsp; ○ You choose &nbsp;&nbsp; rec. Recommended, not required &nbsp;&nbsp; – Not
+                part of this school&apos;s agreement
               </p>
             </div>
           ) : (
@@ -206,7 +239,10 @@ export function PlanView({
                       {fixed.map((card) => (
                         <li key={card.number} className="flex items-center justify-between gap-3">
                           <span>{card.options[0]?.join(" and ")}</span>
-                          <span className="flex gap-1">
+                          <span className="flex flex-wrap justify-end gap-1">
+                            {card.members
+                              .filter((member) => member.tag === target.tag)
+                              .every((member) => member.level !== "required") && <RecommendedBadge />}
                             {card.tags
                               .filter((tag) => tag !== target.tag)
                               .map((tag) => (
@@ -235,12 +271,15 @@ export function PlanView({
           </p>
           <div className={`mt-4 border px-4 py-3 text-sm ${complete ? "border-neutral-200" : "border-black"}`}>
             {complete
-              ? "All choices made"
-              : `${remaining} of ${choicesNeeded.length} requirement${remaining === 1 ? "" : "s"} need${remaining === 1 ? "s" : ""} your input. Your list unlocks when each one has a course. Choosing a course that fits several schools covers them all.`}
+              ? optionalChoices.some((card) => !requirementDone(card, choices, taken))
+                ? "All required choices made. The recommended ones are up to you."
+                : "All choices made"
+              : `${remaining} of ${choicesNeeded.length} required choice${choicesNeeded.length === 1 ? "" : "s"} need${remaining === 1 ? "s" : ""} your input. Your list unlocks when each one has a course. Choosing a course that fits several schools covers them all.`}
           </div>
 
           <div className="mt-5 space-y-4">
-            {choicesNeeded.map((card) => {
+            {[...choicesNeeded, ...optionalChoices].map((card) => {
+              const required = card.level === "required";
               const done = requirementDone(card, choices, taken);
               const selected = choices[String(card.number)];
               const long = card.options.length > 5;
@@ -257,8 +296,9 @@ export function PlanView({
                 <article key={card.number} className="border border-neutral-200 p-4">
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <h3 className="font-medium">
+                      <h3 className="flex flex-wrap items-center gap-2 font-medium">
                         {[...new Set(card.members.map((member) => member.label))].join(" · ")}
+                        {!required && <RecommendedBadge />}
                       </h3>
                       <p className="mt-1 text-sm text-neutral-600">Counts for {schools}</p>
                       <p className="mt-1 text-xs text-neutral-500">
@@ -268,12 +308,13 @@ export function PlanView({
                     </div>
                     <span
                       className={`px-2 py-1 text-[11px] tracking-[0.12em] ${
-                        done ? "border border-neutral-300 text-neutral-500" : "bg-black text-white"
+                        done || !required ? "border border-neutral-300 text-neutral-500" : "bg-black text-white"
                       }`}
                     >
-                      {done ? "DONE" : "NEEDS INPUT"}
+                      {done ? "DONE" : required ? "NEEDS INPUT" : "OPTIONAL"}
                     </span>
                   </div>
+                  <Notes notes={cardNotes(plan, card)} />
                   <div className="mt-4 space-y-2">
                     {visible.map(({ option, index }) => {
                       const covered = optionCovered(option, taken) && selected !== index;
@@ -299,7 +340,9 @@ export function PlanView({
                               {option.map((code, codeIndex) => (
                                 <span key={code}>
                                   {codeIndex > 0 && (
-                                    <span className="mx-1 border border-neutral-300 px-1 text-[10px] font-normal">AND</span>
+                                    <span className="mx-1 border border-neutral-300 px-1 text-[10px] font-normal">
+                                      AND
+                                    </span>
                                   )}
                                   {code}
                                 </span>
@@ -309,7 +352,9 @@ export function PlanView({
                               {option.map((code) => plan.courses[code]?.title || code).join(" · ")}
                             </span>
                             {covered && (
-                              <span className="mt-1 block text-xs text-neutral-500">Already covered by your other choices</span>
+                              <span className="mt-1 block text-xs text-neutral-500">
+                                Already covered by your other choices
+                              </span>
                             )}
                           </span>
                           <span className="text-right text-[11px] tracking-[0.12em] text-neutral-500">
@@ -387,12 +432,15 @@ export function PlanView({
           <p className="text-[11px] tracking-[0.16em] text-neutral-500">STEP 3</p>
           <h2 className="mt-1 text-xl font-medium">Your course list</h2>
           <p className="mt-2 text-sm text-neutral-600">
-            Everything you need to take at your community college to transfer to all of your schools.
+            Everything to take at your community college for all of your schools. Courses marked Recommended are not
+            required by any of them.
           </p>
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border border-neutral-200 px-4 py-3 text-sm">
             <p>
-              {listCodes.length} courses · {unitLow === unitHigh ? unitLow : `${unitLow}–${unitHigh}`} units
-              {!complete ? ` · ${remaining} choices remaining` : ""}
+              {requiredCodes.length} required courses · {optionUnits(plan, requiredCodes) || "0 units"}
+              {recommendedCodes.size > 0 &&
+                ` · plus ${recommendedCodes.size} recommended · ${optionUnits(plan, [...recommendedCodes]) || "0 units"}`}
+              {!complete ? ` · ${remaining} choice${remaining === 1 ? "" : "s"} remaining` : ""}
             </p>
             <button
               type="button"
@@ -423,9 +471,16 @@ export function PlanView({
                   </div>
                   <ul>
                     {group.codes.map((code) => (
-                      <li key={code} className="flex items-center justify-between border-b border-neutral-100 px-3 py-2 text-sm">
-                        <span>{courseLine(plan, code)}</span>
-                        <span className="flex gap-1">
+                      <li
+                        key={code}
+                        className="flex items-center justify-between border-b border-neutral-100 px-3 py-2 text-sm"
+                      >
+                        <div>
+                          <span>{courseLine(plan, code)}</span>
+                          <Notes notes={courseNotes(plan, choices, code)} />
+                        </div>
+                        <span className="flex flex-wrap items-center justify-end gap-1">
+                          {recommendedCodes.has(code) && <RecommendedBadge />}
                           {schoolsForCourse(plan, choices, code).map((tag) => (
                             <span key={tag} className="bg-black px-1.5 py-0.5 text-[11px] text-white">
                               {tag}
@@ -440,31 +495,33 @@ export function PlanView({
             })}
         </section>
 
-        {(plan.unavailable.length > 0 || plan.review.length > 0) && (
-          <section className="mt-12 border border-neutral-200 p-4 text-sm">
-            <h2 className="font-medium">Notes from the agreements</h2>
-            {plan.unavailable.map((item, index) => (
-              <p key={`u-${index}`} className="mt-2 text-neutral-700">
-                {item.tag}: {item.label} is not offered at {plan.college}.
-              </p>
+        <section className="mt-12 border border-neutral-200 p-4 text-sm">
+          <h2 className="font-medium">Notes from the agreements</h2>
+          {plan.unavailable.map((item, index) => (
+            <div key={`u-${index}`} className="mt-2 text-neutral-700">
+              {item.tag}: {item.label} is not offered at {plan.college}.{" "}
+              {item.level !== "required" && <RecommendedBadge />}
+              <Notes notes={memberNotes(item)} />
+            </div>
+          ))}
+          {plan.review.map((item, index) => (
+            <div key={`r-${index}`} className="mt-2 text-neutral-700">
+              {item.tag}: {item.instruction || item.label}. Needs review
+              {item.review_reason ? ` (${item.review_reason})` : ""}.{" "}
+              {item.level !== "required" && <RecommendedBadge />}
+              <Notes notes={memberNotes(item)} />
+            </div>
+          ))}
+          <ul className="mt-3 space-y-1">
+            {plan.targets.map((target) => (
+              <li key={target.tag}>
+                <a href={target.url} className="underline" target="_blank" rel="noreferrer">
+                  {target.tag} agreement on ASSIST
+                </a>
+              </li>
             ))}
-            {plan.review.map((item, index) => (
-              <p key={`r-${index}`} className="mt-2 text-neutral-700">
-                {item.tag}: {item.instruction || item.label}. Needs review
-                {item.review_reason ? ` (${item.review_reason})` : ""}.
-              </p>
-            ))}
-            <ul className="mt-3 space-y-1">
-              {plan.targets.map((target) => (
-                <li key={target.tag}>
-                  <a href={target.url} className="underline" target="_blank" rel="noreferrer">
-                    {target.tag} agreement on ASSIST
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
+          </ul>
+        </section>
       </main>
     </div>
   );

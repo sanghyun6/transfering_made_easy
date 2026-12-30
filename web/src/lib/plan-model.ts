@@ -1,13 +1,17 @@
 export type Course = { code: string; title: string; units: string };
 
+export type Row = { options: string[][]; notes: string[] };
+
 export type Member = {
   tag: string;
   level: string;
+  level_reason?: string;
   heading: string;
   kind: string;
   label: string;
   instruction: string;
   options: string[][];
+  sections?: { rows: Row[] }[];
   notes: string[];
   review_reason: string;
 };
@@ -91,12 +95,59 @@ export function chosenOption(card: Card, choices: Choices, taken: Set<string>) {
   return card.options.find((option) => optionCovered(option, taken));
 }
 
+/** "required" when any requirement the course is being taken for is required. */
+export function courseLevel(plan: PlanData, choices: Choices, code: string) {
+  const taken = takenCourses(plan, choices);
+  const required = plan.cards.some(
+    (card) => card.level === "required" && chosenOption(card, choices, taken)?.includes(code),
+  );
+  return required ? "required" : "recommended";
+}
+
+/**
+ * ASSIST's small print for one university's requirement. With `codes`, rows
+ * that do not involve any of those courses are left out, and so is small print
+ * that names a different course ("COMSC 140: ..." while showing MATH 192).
+ */
+export function memberNotes(member: Member, codes?: string[], courses: PlanData["courses"] = {}) {
+  const notes = new Set(member.notes);
+  for (const section of member.sections || []) {
+    for (const row of section.rows) {
+      if (codes && !row.options.some((option) => option.some((code) => codes.includes(code)))) continue;
+      for (const note of row.notes) {
+        const about = note.split(":")[0];
+        if (codes && courses[about] && !codes.includes(about)) continue;
+        notes.add(note);
+      }
+    }
+  }
+  // Wording such as "Required for admission" only repeats the level.
+  if (member.level === "required" && member.level_reason) notes.delete(member.level_reason);
+  return [...notes];
+}
+
+/** Small print on a card, each line tagged with the university it comes from. */
+export function cardNotes(plan: PlanData, card: Card, codes = card.options.flat()) {
+  const notes = card.members.flatMap((member) =>
+    memberNotes(member, codes, plan.courses).map((note) => `${member.tag}: ${note}`),
+  );
+  return [...new Set(notes)];
+}
+
+/** Small print that applies to one course on the final list. */
+export function courseNotes(plan: PlanData, choices: Choices, code: string) {
+  const taken = takenCourses(plan, choices);
+  const notes = plan.cards.flatMap((card) =>
+    chosenOption(card, choices, taken)?.includes(code) ? cardNotes(plan, card, [code]) : [],
+  );
+  return [...new Set(notes)];
+}
+
 export function schoolsForCourse(plan: PlanData, choices: Choices, code: string) {
   const taken = takenCourses(plan, choices);
   const tags = new Set<string>();
   for (const card of plan.cards) {
-    const option =
-      card.kind === "choice" ? chosenOption(card, choices, taken) : card.options[0];
+    const option = card.kind === "choice" ? chosenOption(card, choices, taken) : card.options[0];
     if (option?.includes(code)) card.tags.forEach((tag) => tags.add(tag));
   }
   return plan.targets.map((target) => target.tag).filter((tag) => tags.has(tag));
